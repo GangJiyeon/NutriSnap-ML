@@ -571,7 +571,7 @@ function resultItem(d, i) {
   return `<li class="result" style="--c:${color};animation-delay:${i * 60}ms">
     <div class="result-top">
       <div><span class="ko">${escape(ko(d.food_name))}</span><span class="en">${escape(EN[d.food_name] || "")}</span>
-        ${d.needs_review ? '<span class="tag">Needs review</span>' : ""}</div>
+        ${d.needs_review ? '<span class="tag">Low confidence</span>' : ""}</div>
       <span class="pct">${pct}<small>%</small></span>
     </div>
     <div class="bar"><span style="width:${pct}%"></span></div>

@@ -118,7 +118,9 @@ photo ─┬─► food model (full image) ────────────�
 
 **Foods outside the 38 classes are confidently mislabeled.** The model was only ever asked "which of these 38 is it?", and the only negatives it saw were AI-Hub backgrounds, never a food outside the list. Before cropping, this was hidden because nothing was detected. Score thresholds cannot separate these errors (pasta was labeled "rolled omelette" at 0.91 in one run), so every detection that comes from a crop is returned with `"needs_review": true`.
 
-Cost, measured with ONNX Runtime on one thread to approximate the server's CPU limit: latency rises from about 80 ms to 350–500 ms on close-ups and about 1 s on a 7-plate photo, and the plate model adds 50 MB. Crop settings were chosen by looking at four photos, so the numbers above are examples, not an evaluation; a labeled set of real table photos is still needed. The full decision log is in [`docs/multi_plate.md`](docs/multi_plate.md).
+Cost, measured with ONNX Runtime on one thread to approximate the server's CPU limit: latency rises from about 80 ms to 350–500 ms on close-ups and about 1 s on a 7-plate photo, and the plate model adds 50 MB. Crop settings were chosen by looking at four photos, so the numbers above are examples, not an evaluation; a labeled set of real table photos is still needed.
+
+**Decision: plate cropping is off by default, including in the live demo.** It turns "nothing found" into "something found, sometimes confidently wrong", and it slows down every photo, including the close-ups that most users upload. It can be enabled with `plate_model_path` in `config.yaml` (with `max_detections` raised, since multi-dish photos return more foods). It should stay off until an evaluation on real table photos shows a net gain. The full decision log is in [`docs/multi_plate.md`](docs/multi_plate.md).
 
 ## Serving with ONNX Runtime
 
@@ -167,9 +169,9 @@ Returns `{"status": "ok"}`.
 
 ```yaml
 confidence_threshold: 0.7   # below this, detections are flagged needs_review
-max_detections: 10          # maximum foods returned per image
+max_detections: 5           # maximum foods returned per image
 model_path: "models/food_yolov8.onnx"
-plate_model_path: "models/plate_yoloworld.onnx"   # optional; remove to skip plate cropping
+# plate_model_path: "models/plate_yoloworld.onnx" # optional plate cropping, off by default (see Limitations)
 ```
 
 ## Getting started
@@ -279,4 +281,4 @@ The sample photos in the demo are AI-generated and are not part of the AI-Hub da
 - **Jul 10 – Aug 30, 2026**: inference API skeleton, preprocessing, training and export scripts, API tests and Docker
 - **Oct 26 – Oct 31, 2026**: full training run on 93k images, error analysis, ONNX Runtime serving, documentation
 - **Nov 1, 2026**: deployed the public demo on Vultr with Docker and Cloudflare Tunnel; verified sample inference through the public domain
-- **Dec 15, 2026**: plate detection and square cropping for multi-dish photos
+- **Dec 15, 2026**: plate detection and square cropping for multi-dish photos (experiment, off by default)
