@@ -13,7 +13,7 @@ Upload a food photo or try one of the three AI-generated samples. The demo shows
 ## Highlights
 
 - **Fine-tuned YOLOv8n on 93k AI-Hub food images (38 classes)**: mAP50 **0.970**, mAP50-95 **0.887** on 11.7k held-out validation images.
-- **Found and explained a real-world failure mode**: the model misses foods in multi-dish table photos. Traced it to the training data, where every one of the 93k images contains a single food type.
+- **Found, explained, and partly fixed a real-world failure mode**: the model misses foods in multi-dish table photos. Traced it to the training data, where every one of the 93k images contains a single food type. Without retraining, detecting plates and re-running the model on square crops raised the steak in a restaurant photo from **0.03 to 0.76**, and exposed the next problem: foods outside the 38 classes get confidently mislabeled.
 - **PyTorch-free serving**: reimplemented YOLOv8 pre/post-processing on ONNX Runtime + NumPy/OpenCV. Docker image went from **10.2 GB to 732 MB**, memory from **478 MB to 133 MB**, and predictions are identical to Ultralytics on 200 validation images.
 
 ## My contributions
@@ -94,9 +94,31 @@ Analyzing the training labels explains the gap:
 | Boxes per image | 1 box: 81%, 2: 9%, 3: 10% (same food repeated, e.g. several macarons) |
 | Median box area | 27% of the image |
 
-The training images contain only one food type each, usually large and centered. The observed failure concerns wide table photos with several plates, where each food occupies a small part of the image. This does not mean that different foods on a single plate cannot be detected together, although performance on mixed plates has not been systematically evaluated. For the demo, close-up photos of a single plate are recommended.
+The training images contain only one food type each, usually large and centered. The observed failure concerns wide table photos with several plates, where each food occupies a small part of the image. This does not mean that different foods on a single plate cannot be detected together, although performance on mixed plates has not been systematically evaluated.
 
-A possible next step is to composite single-food images into scenes with multiple plates, varying food size and position during fine-tuning. Any improvement should be measured on a separate set of real table photos.
+### Plate detection and cropping
+
+Since the model does recognize steak when it fills the frame, the fix was to make each dish fill the frame, without retraining:
+
+```
+photo ─┬─► food model (full image) ───────────────────────────────┐
+       └─► plate detector ─► square crop per plate ─► food model ─┴─► merge (NMS) ─► results
+```
+
+- **Plate detector**: [YOLO-World](https://docs.ultralytics.com/models/yolo-world/) (`yolov8s-worldv2`), an open-vocabulary detector, with its classes fixed to `plate, bowl, dish, tray, cutting board` (COCO has `bowl` but no `plate`). Exported this way, its ONNX output has the same format as YOLOv8, so the server reuses the same pre/post-processing code and still needs no PyTorch.
+- `wine glass, glass, cup` are detected too and then dropped. Without them, wine glasses were detected as bowls and the crops came back as "pu-erh tea".
+- Crops run only when at least two plates are found, so close-up photos keep their original result.
+- **Crops must be square.** Cropping the steak plate to its wide bounding box scored 0.32 (0.23 with a 10% margin), while a square crop around the same plate scored 0.78. A wide crop is letterboxed with large gray bars, which looks nothing like the square close-ups the model was trained on.
+
+| Photo | Before | After |
+|---|---|---|
+| Restaurant table, 7 dishes | nothing found | steak **0.76**; ribs → "steak" 0.89; cream soup → "miso soup" 0.88; pasta → "rolled omelette" 0.67 |
+| Restaurant table, 5 dishes | nothing found | steak **0.68**; ribs → "steak" 0.40 |
+| Two steak close-ups | 0.70 / 0.93 | unchanged |
+
+**Foods outside the 38 classes are confidently mislabeled.** The model was only ever asked "which of these 38 is it?", and the only negatives it saw were AI-Hub backgrounds, never a food outside the list. Before cropping, this was hidden because nothing was detected. Score thresholds cannot separate these errors (pasta was labeled "rolled omelette" at 0.91 in one run), so every detection that comes from a crop is returned with `"needs_review": true`.
+
+Cost, measured with ONNX Runtime on one thread to approximate the server's CPU limit: latency rises from about 80 ms to 350–500 ms on close-ups and about 1 s on a 7-plate photo, and the plate model adds 50 MB. Crop settings were chosen by looking at four photos, so the numbers above are examples, not an evaluation; a labeled set of real table photos is still needed. The full decision log is in [`docs/multi_plate.md`](docs/multi_plate.md).
 
 ## Serving with ONNX Runtime
 
@@ -134,7 +156,7 @@ curl -X POST "http://localhost:8000/predict" -F "image=@sample.jpg"
 ```
 
 - `bbox` is `[x1, y1, x2, y2]` in original image pixels.
-- Detections below `confidence_threshold` are returned with `"needs_review": true`, so the app can ask the user to confirm them.
+- Detections below `confidence_threshold`, and all detections found in plate crops, are returned with `"needs_review": true`, so the app can ask the user to confirm them.
 - Non-image uploads return `400`.
 
 ### `GET /health`
@@ -145,15 +167,16 @@ Returns `{"status": "ok"}`.
 
 ```yaml
 confidence_threshold: 0.7   # below this, detections are flagged needs_review
-max_detections: 5           # maximum foods returned per image
+max_detections: 10          # maximum foods returned per image
 model_path: "models/food_yolov8.onnx"
+plate_model_path: "models/plate_yoloworld.onnx"   # optional; remove to skip plate cropping
 ```
 
 ## Getting started
 
 ### Run the inference server (Docker)
 
-Place the trained `models/food_yolov8.onnx` first (model weights are not tracked in git).
+Place the trained `models/food_yolov8.onnx` and `models/plate_yoloworld.onnx` first (model weights are not tracked in git).
 
 ```bash
 docker build -t nutrisnap-ml .
@@ -202,8 +225,9 @@ python src/preprocessing/json_to_yolo.py --input data/raw/ --output data/process
 python src/training/train.py --epochs 100
 python src/training/train.py --resume        # continue an interrupted run
 
-# 3. Export to ONNX for serving
+# 3. Export to ONNX for serving (food model, then the YOLO-World plate detector)
 python src/inference/export_onnx.py
+python -m src.inference.export_plate_detector
 
 # 4. Run the server and tests
 uvicorn src.api.main:app --port 8000
@@ -219,12 +243,13 @@ AI-Hub zip files store Korean file names in CP949. Some unzip tools garble them,
 │   ├── preprocessing/json_to_yolo.py   # AI-Hub JSON -> YOLO labels
 │   ├── training/train.py               # YOLOv8 fine-tuning (+ --resume)
 │   ├── inference/
-│   │   ├── predict.py                  # ONNX Runtime inference, pre/post-processing
-│   │   └── export_onnx.py              # .pt -> .onnx
+│   │   ├── predict.py                  # ONNX Runtime inference, pre/post-processing, plate crops
+│   │   ├── export_onnx.py              # .pt -> .onnx
+│   │   └── export_plate_detector.py    # YOLO-World plate detector -> .onnx
 │   └── api/main.py                     # FastAPI app (/predict, /health)
 ├── tests/
 │   ├── test_api.py                     # API schema and error handling
-│   └── test_postprocess.py             # letterbox, NMS, box rescaling
+│   └── test_postprocess.py             # letterbox, NMS, box rescaling, plate crops
 ├── config.yaml
 ├── Dockerfile
 ├── requirements.txt                    # server (ONNX Runtime, no PyTorch)
@@ -254,3 +279,4 @@ The sample photos in the demo are AI-generated and are not part of the AI-Hub da
 - **Jul 10 – Aug 30, 2026**: inference API skeleton, preprocessing, training and export scripts, API tests and Docker
 - **Oct 26 – Oct 31, 2026**: full training run on 93k images, error analysis, ONNX Runtime serving, documentation
 - **Nov 1, 2026**: deployed the public demo on Vultr with Docker and Cloudflare Tunnel; verified sample inference through the public domain
+- **Dec 15, 2026**: plate detection and square cropping for multi-dish photos

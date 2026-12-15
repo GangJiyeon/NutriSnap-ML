@@ -31,6 +31,12 @@ def client():
     return TestClient(app)
 
 
+@pytest.fixture(autouse=True)
+def no_plate_model(monkeypatch):
+    # CI에는 그릇 검출기 모델 파일이 없다. 접시별 크롭은 test_postprocess.py에서 가짜 모델로 테스트한다
+    monkeypatch.setattr(predict_module, "get_plate_model", lambda: None)
+
+
 def test_health(client):
     response = client.get("/health")
     assert response.status_code == 200

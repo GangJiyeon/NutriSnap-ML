@@ -1,3 +1,5 @@
 confidence_threshold: 0.7
-max_detections: 5
+max_detections: 10
 model_path: "models/food_yolov8.onnx"
+# 여러 접시 사진에서 접시별로 잘라 추론할 그릇 검출기. 빼면 전체 이미지만 추론한다
+plate_model_path: "models/plate_yoloworld.onnx"

@@ -16,6 +16,14 @@ CANDIDATE_CONF = 0.25
 NMS_IOU = 0.7
 PAD_COLOR = (114, 114, 114)
 
+# 여러 접시 사진: 음식이 작게 찍혀 놓치므로 접시를 찾아 잘라낸 뒤 다시 추론한다
+PLATE_CONF = 0.3
+PLATE_NMS_IOU = 0.5  # plate/bowl/dish가 같은 그릇을 중복으로 잡는 경우가 많아 클래스 무관하게 합침
+GLASS_CLASSES = {"wine glass", "glass", "cup"}  # 잔은 bowl로 오인되지 않게 따로 잡은 뒤 버린다
+MIN_PLATES_FOR_CROP = 2  # 접시가 하나면 클로즈업 사진이라 전체 이미지 추론으로 충분
+CROP_MARGIN = 0.05  # 넓히면 옆 접시/잔이 같이 들어와 오히려 점수가 떨어졌다
+MERGE_IOU = 0.5
+
 
 @dataclass
 class Detection:
@@ -114,6 +122,60 @@ def get_model() -> OnnxDetector:
     return OnnxDetector(config["model_path"])
 
 
+@lru_cache
+def get_plate_model() -> OnnxDetector | None:
+    """그릇 검출기. config에 없으면 접시별 크롭 없이 전체 이미지만 추론한다."""
+    path = get_config().get("plate_model_path")
+    return OnnxDetector(path) if path else None
+
+
+def find_plates(plate_model: OnnxDetector, image: Image.Image) -> list[list[float]]:
+    dets = [d for d in plate_model.detect(image) if d.confidence >= PLATE_CONF]
+    if not dets:
+        return []
+    keep = nms(np.array([d.xyxy for d in dets]), np.array([d.confidence for d in dets]), PLATE_NMS_IOU)
+    return [dets[i].xyxy for i in keep if plate_model.names[dets[i].class_id] not in GLASS_CLASSES]
+
+
+def square_crop_box(box: list[float], image_size: tuple[int, int]) -> tuple[int, int, int, int]:
+    """접시 박스를 감싸는 정사각형 영역. 옆으로 긴 접시를 그대로 자르면 letterbox 패딩이 커져 점수가 크게 떨어진다
+    (학습 이미지는 정사각형에 가깝다). 이미지 밖으로 나가면 안쪽으로 밀어 넣는다."""
+    x1, y1, x2, y2 = box
+    img_w, img_h = image_size
+    side = max(x2 - x1, y2 - y1) * (1 + 2 * CROP_MARGIN)
+    side_w, side_h = min(side, img_w), min(side, img_h)
+    left = min(max(0, (x1 + x2 - side_w) / 2), img_w - side_w)
+    top = min(max(0, (y1 + y2 - side_h) / 2), img_h - side_h)
+    return round(left), round(top), round(left + side_w), round(top + side_h)
+
+
+def detect_foods(
+    model: OnnxDetector,
+    plate_model: OnnxDetector | None,
+    image: Image.Image,
+) -> list[tuple[Detection, bool]]:
+    """(탐지 결과, 접시 크롭에서 나왔는지) 목록. 크롭 결과는 학습에 없던 음식도 아는 클래스로 확신하며 틀릴 수 있다."""
+    results = [(det, False) for det in model.detect(image)]
+
+    plates = find_plates(plate_model, image) if plate_model else []
+    if len(plates) >= MIN_PLATES_FOR_CROP:
+        for plate in plates:
+            left, top, right, bottom = square_crop_box(plate, image.size)
+            for det in model.detect(image.crop((left, top, right, bottom))):
+                bx1, by1, bx2, by2 = det.xyxy
+                shifted = Detection(det.class_id, det.confidence, [bx1 + left, by1 + top, bx2 + left, by2 + top])
+                results.append((shifted, True))
+
+    if not results:
+        return []
+    # 전체 이미지와 크롭, 또는 겹치는 크롭끼리 같은 음식을 중복으로 잡은 것을 합친다 (postprocess와 같은 클래스별 NMS 트릭).
+    # 전체 이미지에서 이미 찾은 음식은 그 결과를 남기도록 우선순위를 준다
+    boxes = np.array([det.xyxy for det, _ in results]) + np.array([[det.class_id * 4096] for det, _ in results])
+    priority = np.array([det.confidence + (0 if from_crop else 1) for det, from_crop in results])
+    keep = nms(boxes, priority, MERGE_IOU)
+    return [results[i] for i in keep]
+
+
 def predict_image(image_bytes: bytes) -> list[dict]:
     config = get_config()
     threshold = config["confidence_threshold"]
@@ -124,13 +186,13 @@ def predict_image(image_bytes: bytes) -> list[dict]:
     model = get_model()
 
     detections = []
-    for det in model.detect(image):
+    for det, from_crop in detect_foods(model, get_plate_model(), image):
         detection = {
             "food_name": model.names[det.class_id],
             "confidence": round(det.confidence, 2),
             "bbox": [round(v) for v in det.xyxy],
         }
-        if det.confidence < threshold:
+        if det.confidence < threshold or from_crop:
             detection["needs_review"] = True
         detections.append(detection)
 
