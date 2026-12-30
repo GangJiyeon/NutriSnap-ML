@@ -8,4 +8,5 @@ __pycache__/
 *.zip
 
 testimg
-imgs
+imgs.DS_Store
+*.mov

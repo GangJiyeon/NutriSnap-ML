@@ -1,6 +1,7 @@
 # NutriSnap ML: 음식 탐지 모델 학습·서빙
 
 **한국어** | [English](README.en.md)
+[![CI](https://github.com/GangJiyeon/NutriSnap-ML/actions/workflows/ci.yml/badge.svg)](https://github.com/GangJiyeon/NutriSnap-ML/actions/workflows/ci.yml)
 
 AI-Hub 음식 이미지 9.3만 장으로 YOLOv8n을 파인튜닝하고, PyTorch 없이 ONNX Runtime으로 서빙하는 추론 API입니다. 전처리와 NMS를 직접 구현해 기존 파이프라인과 결과를 비교했고, GitHub Actions로 1 vCPU 서버에 자동 배포합니다. 2인 팀 프로젝트 NutriSnap의 ML 파트입니다.
 
@@ -62,10 +63,8 @@ AI-Hub 음식 이미지 9.3만 장으로 YOLOv8n을 파인튜닝하고, PyTorch 
 | 영양 데이터 | 통합 식품영양성분DB에서 이상치를 거르고 음식별 대푯값을 뽑아 DB 적재용 CSV로 변환 ([build_nutrition_csv.py](scripts/build_nutrition_csv.py)) |
 | API | `/predict`, `/classes`, `/health`. 신뢰도 0.7 미만은 `needs_review` 표시, 10MB 초과는 413, 이미지가 아니면 400 ([main.py](src/api/main.py)) |
 | 테스트 | 18개. API 응답과 오류 처리, letterbox, NMS, 좌표 복원, 접시 크롭 ([tests/](tests)) |
-| CI | PR과 `main` 푸시마다 테스트 실행, `main`은 통과해야 배포 ([ci.yml](.github/workflows/ci.yml)) |
-| 배포 | 커밋 SHA로 이미지 태그. 클래스 38개 로드와 샘플 사진 탐지를 확인하고, 실패하면 이전 이미지로 복구. 동시 배포 방지 ([deploy.sh](deploy/deploy.sh)) |
-| 배포 보안 | SSH 키로는 배포 명령만 실행 가능 ([receive.sh](deploy/receive.sh)) |
-| 운영 | 1 vCPU·2GB VM, 메모리 512MB 제한, Cloudflare Tunnel로 API 포트 비공개 ([compose.yaml](deploy/compose.yaml)) |
+| 배포 | PR·`main` 푸시마다 테스트, 통과해야 배포. 커밋 SHA로 이미지 태그, 클래스 38개 로드와 샘플 탐지를 확인하고 반영. 실패 시 이전 이미지로 복구, 동시 배포 방지 ([ci.yml](.github/workflows/ci.yml) · [deploy.sh](deploy/deploy.sh)) |
+| 운영 | 1 vCPU·2GB VM, 메모리 512MB 제한, Cloudflare Tunnel로 API 포트 비공개. SSH 키로는 배포 명령만 실행 ([compose.yaml](deploy/compose.yaml) · [receive.sh](deploy/receive.sh)) |
 
 ## API 예시
 
@@ -101,7 +100,7 @@ python src/inference/export_onnx.py
 
 ## 한계
 
-- 접시가 여러 개인 사진은 잘 탐지하지 못하고, 38종에 없는 음식은 비슷한 음식으로 잘못 분류할 수 있습니다.
+- 38종에 없는 음식은 비슷한 음식으로 잘못 분류할 수 있습니다.
 - 실제 사진으로 만든 별도 평가셋이 없습니다.
 - 서버가 1대라 배포할 때 잠깐 중단되고, 모델 파일은 직접 옮깁니다.
 

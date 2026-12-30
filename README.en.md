@@ -1,6 +1,7 @@
 # NutriSnap ML: Food Detection Training and Serving
 
 [한국어](README.md) | **English**
+[![CI](https://github.com/GangJiyeon/NutriSnap-ML/actions/workflows/ci.yml/badge.svg)](https://github.com/GangJiyeon/NutriSnap-ML/actions/workflows/ci.yml)
 
 An inference API that serves a YOLOv8n model, fine-tuned on 93k AI-Hub food images, with ONNX Runtime and no PyTorch. I wrote the preprocessing and NMS, compared the results with the original pipeline, and set up automatic deployment to a 1 vCPU server with GitHub Actions. This is the ML part of NutriSnap, a two-person team project.
 
@@ -62,10 +63,8 @@ A square crop looks more like the training images, so confidence rose. However, 
 | Nutrition data | Filtered outliers from a public Korean food nutrition database, picked one representative value per food, and exported a CSV for the app database ([build_nutrition_csv.py](scripts/build_nutrition_csv.py)) |
 | API | `/predict`, `/classes`, `/health`. Results below 0.7 confidence are marked `needs_review`; files over 10 MB return 413 and non-images return 400 ([main.py](src/api/main.py)) |
 | Tests | 18 tests for API responses, error handling, letterbox, NMS, box rescaling, and plate crops ([tests/](tests)) |
-| CI | Tests run on pull requests and pushes to `main`; `main` deploys only if they pass ([ci.yml](.github/workflows/ci.yml)) |
-| Deployment | Images tagged by commit SHA. Checks that 38 classes load and a sample food is detected, and restores the previous image on failure. Prevents simultaneous deployments ([deploy.sh](deploy/deploy.sh)) |
-| Deployment security | The SSH key can run only the deploy command ([receive.sh](deploy/receive.sh)) |
-| Operations | VM with 1 vCPU and 2 GB RAM, 512 MB container memory limit, API port kept private with Cloudflare Tunnel ([compose.yaml](deploy/compose.yaml)) |
+| Deployment | Tests run on pull requests and pushes to `main`, and `main` deploys only if they pass. Images are tagged by commit SHA; a deploy checks that 38 classes load and a sample food is detected, restores the previous image on failure, and blocks simultaneous deployments ([ci.yml](.github/workflows/ci.yml) · [deploy.sh](deploy/deploy.sh)) |
+| Operations | VM with 1 vCPU and 2 GB RAM, 512 MB container memory limit, API port kept private with Cloudflare Tunnel. The SSH key can run only the deploy command ([compose.yaml](deploy/compose.yaml) · [receive.sh](deploy/receive.sh)) |
 
 ## API example
 
@@ -101,7 +100,7 @@ python src/inference/export_onnx.py
 
 ## Limitations
 
-- The model often misses foods in photos with several plates, and may label foods outside the 38 classes as similar ones.
+- Foods outside the 38 classes may be labelled as similar ones.
 - There is no separate evaluation set of real photos.
 - There is only one server, so each deployment causes a short interruption. Model files are copied by hand.
 
