@@ -23,6 +23,7 @@ Deployment  push to main → tests → image build → sample inference check �
 | Docker image | 10.2 GB | **732 MB** |
 | Memory after first request | 478 MB | **133 MB** |
 | Image build | 486 s | **43 s** |
+| First request (single run) | 944 ms | **181 ms** |
 
 - On 200 validation images, the class and confidence of all 266 boxes matched. (mean IoU 0.999)
 - The first version resized images with PIL, and confidence differed by up to 0.25. Switching to OpenCV `INTER_LINEAR`, as used in training, fixed it.
@@ -33,18 +34,50 @@ Deployment  push to main → tests → image build → sample inference check �
 |---|---|---|---|---|---|
 | 11,679 | 38 | 0.945 | 0.951 | **0.970** | **0.887** |
 
-These scores are for the AI-Hub validation set. The model does not perform this well on real table photos with several plates.
+- 22 of 38 classes reach mAP50 0.99 or higher, and 32 reach 0.95 or higher.
+- The weakest classes are Jerusalem artichoke (0.787) and mozzarella (0.790), with only 29 and 34 validation images. ([per-class metrics](docs/per_class_metrics.csv))
+- These scores are for the AI-Hub validation set. The model does not perform this well on real table photos with several plates.
+
+![Training curves](docs/images/training_curves.png)
+
+### Experiment: photos with several plates
+
+The model found no food in restaurant photos, so I looked for the cause. Every training image contained only one type of food. Instead of retraining, I detected plates first (YOLO-World), cropped each one, and ran the model again.
+
+| Input | Steak confidence |
+|---|---|
+| Full table photo | 0.01–0.03 |
+| Cropped to the plate's shape | 0.32 |
+| Square crop | **0.78** |
+
+A square crop looks more like the training images, so confidence rose. However, pasta, which is not one of the 38 classes, was labeled as rolled omelet (0.91), and response time grew from about 80 ms to 350–1,000 ms. The crop scores come from a second restaurant photo. I checked this on only four photos, so it is off by default. ([experiment notes, in Korean](docs/multi_plate.md))
 
 ## Method
 
 | Step | Details |
 |---|---|
-| Data | Excluded 49 validation classes missing from training, and recovered a class lost to a folder-name typo ([json_to_yolo.py](src/preprocessing/json_to_yolo.py)) |
-| Training | YOLOv8n, 640 px, 100 epochs, about 22 hours on an RTX 3050 ([train.py](src/training/train.py)) |
-| Inference | Letterbox, class-wise NMS, and box rescaling written with NumPy and OpenCV ([predict.py](src/inference/predict.py)) |
-| API | Results below 0.7 confidence are marked `needs_review`; uploads are limited to 10 MB ([main.py](src/api/main.py)) |
-| Deployment | Images tagged by commit SHA; goes live after 38 classes load and a sample food is detected ([deploy.sh](deploy/deploy.sh)) |
+| Data | Converted 93,573 training and 11,679 validation images to YOLO format. Excluded 49 validation classes missing from training, recovered a class lost to a folder-name typo, and skipped 33 labels with no image ([json_to_yolo.py](src/preprocessing/json_to_yolo.py)) |
+| Training | YOLOv8n, 640 px, 100 epochs, about 22 hours on an RTX 3050. Interrupted training can be resumed ([train.py](src/training/train.py)) |
+| Inference | Letterbox, class-wise NMS, and box rescaling written with NumPy and OpenCV. Corrects EXIF rotation in phone photos ([predict.py](src/inference/predict.py)) |
+| Nutrition data | Filtered outliers from a public Korean food nutrition database, picked one representative value per food, and exported a CSV for the app database ([build_nutrition_csv.py](scripts/build_nutrition_csv.py)) |
+| API | `/predict`, `/classes`, `/health`. Results below 0.7 confidence are marked `needs_review`; files over 10 MB return 413 and non-images return 400 ([main.py](src/api/main.py)) |
+| Tests | 18 tests for API responses, error handling, letterbox, NMS, box rescaling, and plate crops ([tests/](tests)) |
+| CI | Tests run on pull requests and pushes to `main`; `main` deploys only if they pass ([ci.yml](.github/workflows/ci.yml)) |
+| Deployment | Images tagged by commit SHA. Checks that 38 classes load and a sample food is detected, and restores the previous image on failure. Prevents simultaneous deployments ([deploy.sh](deploy/deploy.sh)) |
+| Deployment security | The SSH key can run only the deploy command ([receive.sh](deploy/receive.sh)) |
 | Operations | VM with 1 vCPU and 2 GB RAM, 512 MB container memory limit, API port kept private with Cloudflare Tunnel ([compose.yaml](deploy/compose.yaml)) |
+
+## API example
+
+```bash
+curl -X POST https://nutrisnap.stewdiore.com/predict -F "image=@sample.jpg"
+```
+
+```json
+{"detections": [{"food_name": "마카롱", "confidence": 0.94, "bbox": [140, 2, 526, 774]}]}
+```
+
+`bbox` is `[x1, y1, x2, y2]` in pixels of the original image. Food names are in Korean.
 
 ## Run
 
@@ -57,12 +90,18 @@ python -m pytest                     # runs without the model file
 uvicorn src.api.main:app --port 8000 # needs models/food_yolov8.onnx
 ```
 
-The model file and training data are not in this repository.
+The model file and training data are not in this repository. To train the model, put the AI-Hub data in `data/raw/` and run:
+
+```bash
+pip install -r requirements-train.txt
+python src/preprocessing/json_to_yolo.py --input data/raw/ --output data/processed/ --copy
+python src/training/train.py --epochs 100
+python src/inference/export_onnx.py
+```
 
 ## Limitations
 
-- The model often misses foods in photos with several plates. Every training image contained only one type of food.
-- Running the model on each plate separately raised the confidence for steak from 0.01–0.03 to 0.76. It also mislabeled foods outside the 38 classes, so this is off by default. ([experiment notes, in Korean](docs/multi_plate.md))
+- The model often misses foods in photos with several plates, and may label foods outside the 38 classes as similar ones.
 - There is no separate evaluation set of real photos.
 - There is only one server, so each deployment causes a short interruption. Model files are copied by hand.
 

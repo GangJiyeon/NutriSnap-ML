@@ -23,6 +23,7 @@ AI-Hub 음식 이미지 9.3만 장으로 YOLOv8n을 파인튜닝하고, PyTorch 
 | Docker 이미지 | 10.2GB | **732MB** |
 | 첫 요청 후 메모리 | 478MB | **133MB** |
 | 이미지 빌드 | 486초 | **43초** |
+| 첫 요청 응답 시간 (1회 측정) | 944ms | **181ms** |
 
 - 검증 이미지 200장에서 박스 266개의 클래스와 신뢰도가 모두 일치했습니다. (평균 IoU 0.999)
 - 처음에는 PIL로 리사이즈해 신뢰도가 최대 0.25 달랐고, 학습과 같은 OpenCV `INTER_LINEAR`로 바꿔 맞췄습니다.
@@ -33,18 +34,50 @@ AI-Hub 음식 이미지 9.3만 장으로 YOLOv8n을 파인튜닝하고, PyTorch 
 |---|---|---|---|---|---|
 | 11,679장 | 38 | 0.945 | 0.951 | **0.970** | **0.887** |
 
-AI-Hub 검증셋 기준입니다. 접시가 여러 개인 실제 식탁 사진에서는 이 성능이 나오지 않습니다.
+- 38종 중 22종이 mAP50 0.99 이상, 32종이 0.95 이상입니다.
+- 가장 약한 클래스는 돼지감자(0.787)와 모짜렐라치즈(0.790)입니다. 검증 이미지가 각각 29장, 34장뿐입니다. ([클래스별 지표](docs/per_class_metrics.csv))
+- AI-Hub 검증셋 기준입니다. 접시가 여러 개인 실제 식탁 사진에서는 이 성능이 나오지 않습니다.
+
+![학습 곡선](docs/images/training_curves.png)
+
+### 여러 접시 사진 개선 실험
+
+식당 사진에서 음식을 찾지 못해 원인을 분석했습니다. 학습 이미지에는 모두 음식이 한 종류씩만 있었습니다. 재학습 대신 접시를 먼저 찾고(YOLO-World), 접시별로 잘라 다시 추론했습니다.
+
+| 입력 | 스테이크 신뢰도 |
+|---|---|
+| 식탁 전체 사진 | 0.01~0.03 |
+| 접시 모양대로 자름 | 0.32 |
+| 정사각형으로 자름 | **0.78** |
+
+자른 결과는 다른 식당 사진에서 측정했습니다. 접시를 정사각형으로 자르면 학습 이미지와 비슷해져 신뢰도가 올랐습니다. 하지만 38종에 없는 파스타를 달걀말이(0.91)로 잘못 분류했고, 응답 시간도 약 80ms에서 350~1,000ms로 늘었습니다. 사진 4장으로만 확인한 결과라 기본으로 꺼두었습니다. ([실험 기록](docs/multi_plate.md))
 
 ## 방법
 
 | 단계 | 내용 |
 |---|---|
-| 데이터 | 학습에 없는 검증 클래스 49종 제외, 폴더명 오타로 빠진 클래스 복구 ([json_to_yolo.py](src/preprocessing/json_to_yolo.py)) |
-| 학습 | YOLOv8n, 640px, 100 epoch, RTX 3050에서 약 22시간 ([train.py](src/training/train.py)) |
-| 추론 | letterbox, 클래스별 NMS, 좌표 복원을 NumPy·OpenCV로 구현 ([predict.py](src/inference/predict.py)) |
-| API | 신뢰도 0.7 미만은 `needs_review` 표시, 업로드 10MB 제한 ([main.py](src/api/main.py)) |
-| 배포 | 커밋 SHA로 이미지 태그, 클래스 38개 로드와 샘플 탐지 확인 후 반영 ([deploy.sh](deploy/deploy.sh)) |
+| 데이터 | 학습 93,573장·검증 11,679장을 YOLO 형식으로 변환. 학습에 없는 검증 클래스 49종 제외, 폴더명 오타로 빠진 클래스 복구, 이미지가 없는 라벨 33개 제외 ([json_to_yolo.py](src/preprocessing/json_to_yolo.py)) |
+| 학습 | YOLOv8n, 640px, 100 epoch, RTX 3050에서 약 22시간. 중단된 학습 이어하기 지원 ([train.py](src/training/train.py)) |
+| 추론 | letterbox, 클래스별 NMS, 좌표 복원을 NumPy·OpenCV로 구현. 휴대폰 사진의 EXIF 회전 보정 ([predict.py](src/inference/predict.py)) |
+| 영양 데이터 | 통합 식품영양성분DB에서 이상치를 거르고 음식별 대푯값을 뽑아 DB 적재용 CSV로 변환 ([build_nutrition_csv.py](scripts/build_nutrition_csv.py)) |
+| API | `/predict`, `/classes`, `/health`. 신뢰도 0.7 미만은 `needs_review` 표시, 10MB 초과는 413, 이미지가 아니면 400 ([main.py](src/api/main.py)) |
+| 테스트 | 18개. API 응답과 오류 처리, letterbox, NMS, 좌표 복원, 접시 크롭 ([tests/](tests)) |
+| CI | PR과 `main` 푸시마다 테스트 실행, `main`은 통과해야 배포 ([ci.yml](.github/workflows/ci.yml)) |
+| 배포 | 커밋 SHA로 이미지 태그. 클래스 38개 로드와 샘플 사진 탐지를 확인하고, 실패하면 이전 이미지로 복구. 동시 배포 방지 ([deploy.sh](deploy/deploy.sh)) |
+| 배포 보안 | SSH 키로는 배포 명령만 실행 가능 ([receive.sh](deploy/receive.sh)) |
 | 운영 | 1 vCPU·2GB VM, 메모리 512MB 제한, Cloudflare Tunnel로 API 포트 비공개 ([compose.yaml](deploy/compose.yaml)) |
+
+## API 예시
+
+```bash
+curl -X POST https://nutrisnap.stewdiore.com/predict -F "image=@sample.jpg"
+```
+
+```json
+{"detections": [{"food_name": "마카롱", "confidence": 0.94, "bbox": [140, 2, 526, 774]}]}
+```
+
+`bbox`는 원본 이미지 기준 `[x1, y1, x2, y2]` 픽셀 좌표입니다.
 
 ## 실행
 
@@ -57,12 +90,18 @@ python -m pytest                     # 모델 파일 없이 실행 가능
 uvicorn src.api.main:app --port 8000 # models/food_yolov8.onnx 필요
 ```
 
-모델 파일과 학습 데이터는 저장소에 없습니다.
+모델 파일과 학습 데이터는 저장소에 없습니다. 직접 학습하려면 AI-Hub 데이터를 `data/raw/`에 두고 실행합니다.
+
+```bash
+pip install -r requirements-train.txt
+python src/preprocessing/json_to_yolo.py --input data/raw/ --output data/processed/ --copy
+python src/training/train.py --epochs 100
+python src/inference/export_onnx.py
+```
 
 ## 한계
 
-- 접시가 여러 개인 사진은 잘 탐지하지 못합니다. 학습 이미지마다 음식이 한 종류뿐이었습니다.
-- 접시별로 잘라 추론하면 스테이크 신뢰도가 0.01~0.03에서 0.76으로 올랐지만, 38종에 없는 음식을 잘못 분류해 기본으로 꺼두었습니다. ([실험 기록](docs/multi_plate.md))
+- 접시가 여러 개인 사진은 잘 탐지하지 못하고, 38종에 없는 음식은 비슷한 음식으로 잘못 분류할 수 있습니다.
 - 실제 사진으로 만든 별도 평가셋이 없습니다.
 - 서버가 1대라 배포할 때 잠깐 중단되고, 모델 파일은 직접 옮깁니다.
 
