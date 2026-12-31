@@ -27,7 +27,7 @@ AI-Hub 음식 이미지 9.3만 장으로 YOLOv8n을 파인튜닝하고, PyTorch 
 | 첫 요청 응답 시간 (1회 측정) | 944ms | **181ms** |
 
 - 검증 이미지 200장에서 박스 266개의 클래스와 신뢰도가 모두 일치했습니다. (평균 IoU 0.999)
-- 처음에는 PIL로 리사이즈해 신뢰도가 최대 0.25 달랐고, 학습과 같은 OpenCV `INTER_LINEAR`로 바꿔 맞췄습니다.
+- 초기에는 PIL 리사이즈로 인해 신뢰도가 최대 0.25 차이 났으며, 학습 시와 동일한 OpenCV `INTER_LINEAR`를 적용해 해결했습니다.
 
 ### 모델
 
@@ -43,24 +43,24 @@ AI-Hub 음식 이미지 9.3만 장으로 YOLOv8n을 파인튜닝하고, PyTorch 
 
 ### 여러 접시 사진 개선 실험
 
-식당 사진에서 음식을 찾지 못해 원인을 분석했습니다. 학습 이미지에는 모두 음식이 한 종류씩만 있었습니다. 재학습 대신 접시를 먼저 찾고(YOLO-World), 접시별로 잘라 다시 추론했습니다.
+식당 사진에서 음식을 찾지 못해 원인을 분석했습니다. 학습 이미지에는 모두 음식이 한 종류씩만 있었습니다. 재학습 대신 YOLO-World로 접시를 먼저 검출하고, 접시별로 크롭해 다시 추론했습니다.
 
 | 입력 | 스테이크 신뢰도 |
 |---|---|
 | 식탁 전체 사진 | 0.01~0.03 |
-| 접시 모양대로 자름 | 0.32 |
-| 정사각형으로 자름 | **0.78** |
+| 접시 윤곽 기준 크롭 | 0.32 |
+| 정사각형 크롭 | **0.78** |
 
-자른 결과는 다른 식당 사진에서 측정했습니다. 접시를 정사각형으로 자르면 학습 이미지와 비슷해져 신뢰도가 올랐습니다. 하지만 38종에 없는 파스타를 달걀말이(0.91)로 잘못 분류했고, 응답 시간도 약 80ms에서 350~1,000ms로 늘었습니다. 사진 4장으로만 확인한 결과라 기본으로 꺼두었습니다. ([실험 기록](docs/multi_plate.md))
+크롭 결과는 다른 식당 사진에서 측정했습니다. 정사각형으로 크롭하면 학습 이미지와 구도가 비슷해져 신뢰도가 상승했습니다. 하지만 38종에 없는 파스타를 달걀말이(0.91)로 잘못 분류했고, 응답 시간도 약 80ms에서 350~1,000ms로 늘었습니다. 사진 4장으로만 확인한 결과이므로 기본 설정에서는 비활성화했습니다. ([실험 기록](docs/multi_plate.md))
 
 ## 방법
 
 | 단계 | 내용 |
 |---|---|
-| 데이터 | 학습 93,573장·검증 11,679장을 YOLO 형식으로 변환. 학습에 없는 검증 클래스 49종 제외, 폴더명 오타로 빠진 클래스 복구, 이미지가 없는 라벨 33개 제외 ([json_to_yolo.py](src/preprocessing/json_to_yolo.py)) |
+| 데이터 | 학습 93,573장·검증 11,679장을 YOLO 형식으로 변환. 학습에 없는 검증 클래스 49종 제외, 폴더명 오타로 누락된 클래스 복구, 이미지가 없는 라벨 33개 제외 ([json_to_yolo.py](src/preprocessing/json_to_yolo.py)) |
 | 학습 | YOLOv8n, 640px, 100 epoch, RTX 3050에서 약 22시간. 중단된 학습 이어하기 지원 ([train.py](src/training/train.py)) |
 | 추론 | letterbox, 클래스별 NMS, 좌표 복원을 NumPy·OpenCV로 구현. 휴대폰 사진의 EXIF 회전 보정 ([predict.py](src/inference/predict.py)) |
-| 영양 데이터 | 통합 식품영양성분DB에서 이상치를 거르고 음식별 대푯값을 뽑아 DB 적재용 CSV로 변환 ([build_nutrition_csv.py](scripts/build_nutrition_csv.py)) |
+| 영양 데이터 | 통합 식품영양성분DB에서 이상치를 제거하고 음식별 대푯값을 산출해 DB 적재용 CSV로 변환 ([build_nutrition_csv.py](scripts/build_nutrition_csv.py)) |
 | API | `/predict`, `/classes`, `/health`. 신뢰도 0.7 미만은 `needs_review` 표시, 10MB 초과는 413, 이미지가 아니면 400 ([main.py](src/api/main.py)) |
 | 테스트 | 18개. API 응답과 오류 처리, letterbox, NMS, 좌표 복원, 접시 크롭 ([tests/](tests)) |
 | 배포 | PR·`main` 푸시마다 테스트, 통과해야 배포. 커밋 SHA로 이미지 태그, 클래스 38개 로드와 샘플 탐지를 확인하고 반영. 실패 시 이전 이미지로 복구, 동시 배포 방지 ([ci.yml](.github/workflows/ci.yml) · [deploy.sh](deploy/deploy.sh)) |
@@ -102,8 +102,13 @@ python src/inference/export_onnx.py
 
 - 38종에 없는 음식은 비슷한 음식으로 잘못 분류할 수 있습니다.
 - 실제 사진으로 만든 별도 평가셋이 없습니다.
-- 서버가 1대라 배포할 때 잠깐 중단되고, 모델 파일은 직접 옮깁니다.
+- 단일 서버 구성이라 배포 시 짧은 서비스 중단이 발생하며, 모델 파일은 수동으로 배포합니다.
 
 ## 데이터 출처
 
 이 결과물은 과학기술정보통신부의 재원으로 한국지능정보사회진흥원의 지원을 받아 구축된 "건강관리를 위한 음식 이미지" 데이터를 활용하였습니다. (AI-Hub, www.aihub.or.kr)
+
+## 참고
+
+- Ultralytics YOLOv8: [github.com/ultralytics/ultralytics](https://github.com/ultralytics/ultralytics)
+- Cheng, T. et al. (2024). YOLO-World: Real-Time Open-Vocabulary Object Detection. *CVPR 2024*. [arXiv:2401.17270](https://arxiv.org/abs/2401.17270) (여러 접시 사진 실험에 사용)

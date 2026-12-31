@@ -107,3 +107,8 @@ python src/inference/export_onnx.py
 ## Data source
 
 This project uses the "건강관리를 위한 음식 이미지" (Food Images for Health Care) dataset from [AI-Hub](https://www.aihub.or.kr), built with support from the National Information Society Agency (NIA) and funding from the Ministry of Science and ICT of Korea.
+
+## References
+
+- Ultralytics YOLOv8: [github.com/ultralytics/ultralytics](https://github.com/ultralytics/ultralytics)
+- Cheng, T. et al. (2024). YOLO-World: Real-Time Open-Vocabulary Object Detection. *CVPR 2024*. [arXiv:2401.17270](https://arxiv.org/abs/2401.17270) (used in the multi-plate experiment)
